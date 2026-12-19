@@ -1,0 +1,16 @@
+{
+  "dataset": "Simpson and Sherwood R-2, 45 runs (CDAWC paper Appendix F)",
+  "training_runs": 30,
+  "heldout_runs": 15,
+  "heldout_mae_C": 0.11159028369004341,
+  "heldout_rmse_C": 0.15013866880692076,
+  "heldout_r_squared": 0.9959664705757789,
+  "calibration_coefficients_log_kya": [
+    0.6874394835653099,
+    -0.05083678908642196,
+    0.2704438743294706,
+    -0.6208639870546565,
+    0.3715299576882089
+  ],
+  "warning": "R-2 is redwood slat fill; this validates the fitted benchmark model, not Miura transfer/pressure correlations."
+}

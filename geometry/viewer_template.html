@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Miura fill drainage model</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef3f6;color:#182b37;font:15px/1.45 system-ui,sans-serif}
+header,main,footer{max-width:1180px;margin:auto;padding:16px 22px}
+header{padding-bottom:4px}h1{font-size:clamp(23px,4vw,36px);margin:0 0 4px}p{margin:4px 0}
+.panel{background:white;border:1px solid #c9d6df;border-radius:14px;overflow:hidden;box-shadow:0 4px 18px #20374812}
+.controls{display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding:12px 16px;border-bottom:1px solid #d7e1e7}
+button,select{font:inherit;border:1px solid #aabcc8;background:white;border-radius:7px;padding:6px 11px;color:inherit}
+button{cursor:pointer}label{display:inline-flex;gap:6px;align-items:center}input{accent-color:#007db3}
+canvas{display:block;width:100%;height:clamp(410px,65vh,720px);touch-action:none;cursor:grab;background:radial-gradient(ellipse at center,#fff,#dfebf1)}
+.stage{position:relative}.callouts{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.callouts line{stroke:#527183;stroke-width:1.2;stroke-dasharray:4 3}
+.callouts rect{fill:#ffffffed;stroke:#b2c5d0}.callouts text{fill:#203a49;font:13px system-ui}
+@media(max-width:680px){.callouts{display:none}}
+canvas:active{cursor:grabbing}.legend{display:flex;gap:18px;flex-wrap:wrap;padding:11px 16px;border-top:1px solid #d7e1e7}
+.sw{display:inline-block;width:18px;height:10px;border-radius:3px;margin-right:5px}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-top:15px}
+article{border:1px solid #c9d6df;background:white;border-radius:10px;padding:13px 15px}
+article h2{font-size:17px;margin:0 0 5px}small{color:#405867}.hint{padding:8px 16px;color:#405867;font-size:13px}
+#error{color:#a32323;padding:12px}footer{font-size:13px;color:#405867}
+</style>
+</head>
+<body>
+<header>
+<h1>Miura fill with downward drainage</h1>
+<p>Three vertical PVC sheets, separated by 19 mm mean-plane pitch.</p>
+</header>
+<main>
+<div class="panel">
+<div class="controls">
+<label>View <select id="mode"><option value="detail">Three-sheet detail</option><option value="single">Single-sheet detail</option><option value="full">Full 1 m height</option></select></label>
+<label><input id="water" type="checkbox" checked>Water paths</label>
+<label><input id="air" type="checkbox" checked>Airflow</label>
+<label><input id="animate" type="checkbox" checked>Moving drops</label>
+<button id="zoomIn" aria-label="Zoom in">+</button>
+<button id="zoomOut" aria-label="Zoom out">−</button>
+<button id="reset">Reset view</button>
+<button id="compat">Use compatibility mode</button>
+</div>
+<div class="stage">
+<canvas id="view" aria-label="Rotatable three-dimensional Miura sheet stack with water paths" tabindex="0"></canvas>
+<svg id="callouts" class="callouts" aria-hidden="true"></svg>
+</div>
+<div id="error" hidden></div>
+<div class="hint">Drag to rotate · Scroll to zoom · Arrow keys rotate · + and − zoom · <span id="rendererStatus"></span></div>
+<div class="legend">
+<span><i class="sw" style="background:#7194a6"></i>PVC sheets</span>
+<span><i class="sw" style="background:#009ce0"></i>Downward water tracks</span>
+<span><i class="sw" style="background:#e3a21b"></i>Upward air</span>
+<span><i class="sw" style="background:#344f60"></i>Distributor and basin</span>
+</div>
+</div>
+<div class="facts">
+<article><h2>Water route</h2><p>The top distributor feeds both faces. Blue tracks follow the folded surface downward to the collection basin. Each illustrated track decreases in elevation through every crease.</p></article>
+<article><h2>Geometry</h2><p id="geometry"></p></article>
+<article><h2>Clearance</h2><p id="clearance"></p></article>
+<article><h2>Physical limits</h2><p>The tracks illustrate possible downhill routes. Real water may spread, run sideways, pool or bridge. The model does not solve film flow or establish the wetting fraction.</p></article>
+</div>
+</main>
+<footer>Ideal rigid-fold geometry adapted from Schenk and Guest, PNAS 2013, doi:10.1073/pnas.1217998110. Distributor and basin are schematic. Dimensions in millimetres.</footer>
+<script>
+/* MODEL_DATA */
+let canvas=document.getElementById('view'),gl=null;
+const err=document.getElementById('error');
+const FORCE_COMPAT = false;
+try{
+ if(!FORCE_COMPAT&&new URLSearchParams(location.search).get('renderer')!=='canvas')
+  gl=canvas.getContext('webgl',{antialias:true,alpha:true});
+}catch(e){}
+function freshCanvas(){
+ const next=canvas.cloneNode(false);canvas.replaceWith(next);canvas=next;
+}
+// Canvas 2D fallback for browsers and embedded previews without WebGL.
+function softwareRenderer(target){
+ const ctx=target.getContext('2d');
+ if(!ctx)throw Error('Canvas rendering is unavailable');
+ const uniforms={};let buffer=null,items=[],image=null,depthBuffer=null,pixels=null;
+ const api={
+  software:true,TRIANGLES:4,LINES:1,POINTS:0,ARRAY_BUFFER:34962,
+  STATIC_DRAW:35044,DYNAMIC_DRAW:35048,FLOAT:5126,VERTEX_SHADER:35633,
+  FRAGMENT_SHADER:35632,COMPILE_STATUS:35713,LINK_STATUS:35714,
+  COLOR_BUFFER_BIT:16384,DEPTH_BUFFER_BIT:256,DEPTH_TEST:2929,LEQUAL:515,
+  createShader:()=>({}),shaderSource:()=>{},compileShader:()=>{},
+  getShaderParameter:()=>true,getShaderInfoLog:()=>'',createProgram:()=>({}),
+  attachShader:()=>{},linkProgram:()=>{},getProgramParameter:()=>true,
+  getProgramInfoLog:()=>'',useProgram:()=>{},getUniformLocation:(_,name)=>name,
+  getAttribLocation:(_,name)=>name==='pos'?0:1,createBuffer:()=>({}),
+  bindBuffer:(_,b)=>{buffer=b},bufferData:(_,data)=>{buffer.data=data},
+  uniform3fv:(name,value)=>{uniforms[name]=Array.from(value)},
+  uniform1f:(name,value)=>{uniforms[name]=value},
+  enableVertexAttribArray:()=>{},vertexAttribPointer:()=>{},viewport:()=>{},
+  clearColor:()=>{},enable:()=>{},depthFunc:()=>{},getError:()=>0,
+  clear:()=>{items=[]},
+  drawArrays:(mode,start,count)=>{
+   const data=buffer.data, u=uniforms, w=target.width,h=target.height;
+   const light=unit([.48,-.35,.8]);
+   function vertex(i){
+    const k=(start+i)*6;
+    const p=sub(add([data[k],data[k+1],data[k+2]],u.offset),u.center);
+    return [w*(.5+dot(p,u.rightV)*u.scale/u.aspect/2),
+            h*(.5-dot(p,u.upV)*u.scale/2),-dot(p,u.frontV)*u.depth,
+            .56+.44*Math.abs(dot(unit([data[k+3],data[k+4],data[k+5]]),light))];
+   }
+   const stride=mode===api.TRIANGLES?3:mode===api.LINES?2:1;
+   for(let i=0;i+stride<=count;i+=stride){
+    const v=[];for(let j=0;j<stride;j++)v.push(vertex(i+j));
+    const z=v.reduce((s,p)=>s+p[2],0)/stride;
+    const lum=v.reduce((s,p)=>s+p[3],0)/stride;
+    const rgb=u.color.map(x=>Math.max(0,Math.min(255,Math.round(255*x*lum))));
+    const color=(255<<24)|(rgb[2]<<16)|(rgb[1]<<8)|rgb[0];
+    items.push({v,z,color,mode,size:u.pointSize});
+   }
+  },
+  present:()=>{
+   const w=target.width,h=target.height;
+   if(!image||image.width!==w||image.height!==h){
+    image=ctx.createImageData(w,h);pixels=new Uint32Array(image.data.buffer);
+    depthBuffer=new Float32Array(w*h);
+   }
+   pixels.fill(0);depthBuffer.fill(Infinity);
+   function pixel(x,y,z,color){
+    if(x<0||x>=w||y<0||y>=h)return;
+    const n=y*w+x;
+    if(z<=depthBuffer[n]+1e-7){depthBuffer[n]=z;pixels[n]=color}
+   }
+   for(const {v,color,mode,size} of items){
+    if(mode===api.POINTS){
+     const [x,y,z]=v[0],r=size/2;
+     for(let py=Math.max(0,Math.floor(y-r));py<=Math.min(h-1,Math.ceil(y+r));py++)
+      for(let px=Math.max(0,Math.floor(x-r));px<=Math.min(w-1,Math.ceil(x+r));px++)
+       if((px-x)**2+(py-y)**2<=r*r)pixel(px,py,z,color);
+    }else if(mode===api.LINES){
+     const [a,b]=v,n=Math.max(1,Math.ceil(Math.max(Math.abs(b[0]-a[0]),Math.abs(b[1]-a[1]))));
+     for(let i=0;i<=n;i++){
+      const t=i/n;pixel(Math.round(a[0]+t*(b[0]-a[0])),Math.round(a[1]+t*(b[1]-a[1])),
+       a[2]+t*(b[2]-a[2])-1e-6,color);
+     }
+    }else{
+     const [a,b,c]=v;
+     const den=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);
+     if(Math.abs(den)<1e-9)continue;
+     const x0=Math.max(0,Math.floor(Math.min(a[0],b[0],c[0])));
+     const x1=Math.min(w-1,Math.ceil(Math.max(a[0],b[0],c[0])));
+     const y0=Math.max(0,Math.floor(Math.min(a[1],b[1],c[1])));
+     const y1=Math.min(h-1,Math.ceil(Math.max(a[1],b[1],c[1])));
+     for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+      const u=((b[1]-c[1])*(x+.5-c[0])+(c[0]-b[0])*(y+.5-c[1]))/den;
+      const t=((c[1]-a[1])*(x+.5-c[0])+(a[0]-c[0])*(y+.5-c[1]))/den;
+      if(u>=-1e-8&&t>=-1e-8&&u+t<=1.00000001)
+       pixel(x,y,u*a[2]+t*b[2]+(1-u-t)*c[2],color);
+     }
+    }
+   }
+   ctx.putImageData(image,0,0);
+  }
+ };return api;
+}
+const vertexSource=`
+attribute vec3 pos; attribute vec3 norm;
+uniform vec3 rightV,upV,frontV,center,offset;
+uniform float scale,aspect,depth,pointSize;
+varying float light;
+void main(){
+ vec3 p=pos+offset-center;
+ gl_Position=vec4(dot(p,rightV)*scale/aspect,dot(p,upV)*scale,-dot(p,frontV)*depth,1.0);
+ vec3 n=normalize(norm+vec3(.00001));
+ light=.56+.44*abs(dot(n,normalize(vec3(.48,-.35,.8))));
+ gl_PointSize=pointSize;
+}`;
+const fragmentSource=`
+precision mediump float; uniform vec3 color; uniform float roundPoint;
+varying float light;
+void main(){
+ if(roundPoint>.5 && distance(gl_PointCoord,vec2(.5))>.5) discard;
+ gl_FragColor=vec4(color*light,1.);
+}`;
+function shader(type,src){
+ const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+ if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s;
+}
+let U,ap,an;
+function initProgram(){
+ const prog=gl.createProgram();
+ gl.attachShader(prog,shader(gl.VERTEX_SHADER,vertexSource));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fragmentSource));
+ gl.linkProgram(prog);if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));
+ gl.useProgram(prog);
+ U={};for(const n of ['rightV','upV','frontV','center','offset','scale','aspect','depth','pointSize','color','roundPoint'])U[n]=gl.getUniformLocation(prog,n);
+ ap=gl.getAttribLocation(prog,'pos');an=gl.getAttribLocation(prog,'norm');
+}
+try{
+ if(!gl)throw Error('WebGL unavailable');
+ initProgram();
+}catch(e){
+ if(gl)freshCanvas();
+ gl=softwareRenderer(canvas);initProgram();
+}
+const sub=(a,b)=>a.map((v,i)=>v-b[i]), add=(a,b)=>a.map((v,i)=>v+b[i]);
+const mul=(a,s)=>a.map(v=>v*s), dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0);
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const unit=a=>mul(a,1/(Math.hypot(...a)||1));
+function makeBuffer(coords,mode=gl.TRIANGLES){
+ const a=[];
+ if(mode!==gl.TRIANGLES){
+  for(let i=0;i<coords.length;i+=3)a.push(...coords.slice(i,i+3),0,0,1);
+ }else{
+ for(let i=0;i<coords.length;i+=9){
+  const p=coords.slice(i,i+3),q=coords.slice(i+3,i+6),r=coords.slice(i+6,i+9);
+  const n=unit(cross(sub(q,p),sub(r,p)));
+  for(let k=0;k<3;k++)a.push(...coords.slice(i+3*k,i+3*k+3),...n);
+ }
+ }
+ const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+ gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.STATIC_DRAW);
+ return {buf,count:coords.length/3,mode};
+}
+function lineBuffer(paths){
+ const a=[];for(const p of paths)for(let i=1;i<p.length;i++)a.push(...p[i-1],...p[i]);
+ return makeBuffer(a,gl.LINES);
+}
+function quad(a,b,c,d){return [...a,...b,...c,...a,...c,...d]}
+function box(x0,y0,z0,x1,y1,z1){
+ const p=[[x0,y0,z0],[x1,y0,z0],[x1,y1,z0],[x0,y1,z0],
+          [x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]];
+ return [[0,3,2,1],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]]
+  .flatMap(f=>quad(...f.map(i=>p[i])));
+}
+function cone(x,y,z0,z1,r0,r1){
+ const a=[];
+ for(let i=0;i<10;i++){
+  const t=i*Math.PI/5,u=(i+1)*Math.PI/5;
+  a.push(...quad([x+r0*Math.cos(t),y+r0*Math.sin(t),z0],
+   [x+r0*Math.cos(u),y+r0*Math.sin(u),z0],
+   [x+r1*Math.cos(u),y+r1*Math.sin(u),z1],
+   [x+r1*Math.cos(t),y+r1*Math.sin(t),z1]));
+ }return a;
+}
+function directedCone(base,tip,r){
+ const axis=unit(sub(tip,base));
+ const u=unit(cross(axis,Math.abs(axis[1])<.9?[0,1,0]:[1,0,0])),v=cross(axis,u);
+ const out=[];
+ const ring=t=>add(base,add(mul(u,r*Math.cos(t)),mul(v,r*Math.sin(t))));
+ for(let j=0;j<10;j++){
+  const a=2*Math.PI*j/10,b=2*Math.PI*(j+1)/10;
+  out.push(...ring(a),...ring(b),...tip);
+ }return out;
+}
+function pointAt(path,z){
+ let lo=0,hi=path.length-1;
+ while(hi-lo>1){const mid=(lo+hi)>>1;if(path[mid][2]>z)lo=mid;else hi=mid}
+ const v=sub(path[hi],path[lo]),t=Math.max(0,Math.min(1,(z-path[lo][2])/(v[2]||1)));
+ return add(path[lo],mul(v,t));
+}
+const c=MODEL.settings, pitch=c.pitch, width=c.width;
+document.getElementById('geometry').textContent=
+ '45° fold, 60° facet angle, 12 mm facet edges, '+c.thickness.toFixed(2)+' mm PVC. The 120 mm view is a section of the 1 m fill.';
+document.getElementById('clearance').textContent=
+ 'With an assumed '+c.film.toFixed(2)+' mm film on each face, the ideal geometric lower bound on separation is '+
+ c.clearance.toFixed(2)+' mm. Actual clearance and film thickness require measurement.';
+const cache={};
+function build(name){
+ if(cache[name])return cache[name];
+ const m=MODEL[name==='single'?'detail':name],count=name==='single'?1:c.sheets;
+ const h=m.height,lo=-c.h/2-4,hi=(count-1)*pitch+c.h/2+4;
+ let fixture=[];
+ // Open collection tray with bottom and four walls.
+ fixture.push(...box(lo,-width/2-4,-14,hi,width/2+4,-13));
+ fixture.push(...box(lo,-width/2-4,-13,lo+1,width/2+4,-6));
+ fixture.push(...box(hi-1,-width/2-4,-13,hi,width/2+4,-6));
+ fixture.push(...box(lo,-width/2-4,-13,hi,-width/2-3,-6));
+ fixture.push(...box(lo,width/2+3,-13,hi,width/2+4,-6));
+ let pool=quad([lo+1,-width/2-3,-9],[hi-1,-width/2-3,-9],
+               [hi-1,width/2+3,-9],[lo+1,width/2+3,-9]);
+ let feeds=[],drains=[],waterArrows=[];
+ for(let k=0;k<count;k++){
+  const x=k*pitch;
+  fixture.push(...box(x-1.4,-width/2-1,h+6,x+1.4,width/2+1,h+9));
+  // Feed links connect the schematic distributor to the top of each water track.
+  for(const path of m.paths){
+   const p=path[0];
+   feeds.push([[x,p[1],h+6],[x+p[0],p[1],h+.15]]);
+   const end=path[path.length-1];
+   drains.push([[x+end[0],end[1],0],[x+end[0],end[1],-9]]);
+   for(let z=24;z<h-4;z+=40){
+    const base=add(pointAt(path,z+3),[x,0,0]);
+    const tip=add(pointAt(path,z-3),[x,0,0]);
+    waterArrows.push(...directedCone(base,tip,.9));
+   }
+  }
+ }
+ let arrows=[];
+ const step=h>200?125:40;
+ const gaps=count===1?[-pitch/2,pitch/2]:[pitch/2,1.5*pitch];
+ for(const gap of gaps)for(let z=15;z<h-10;z+=step)
+  for(const y of [-width*.32,width*.32]){
+   let x=gap,len=Math.min(step*.45,19);
+   arrows.push(...cone(x,y,z,z+len*.68,.37,.37),
+               ...cone(x,y,z+len*.68,z+len,.95,0));
+  }
+ return cache[name]={count,sheet:makeBuffer(m.sheet),wet:makeBuffer(m.water),
+  tracks:lineBuffer(m.paths),fixture:makeBuffer(fixture),pool:makeBuffer(pool),
+  feeds:lineBuffer(feeds),drains:lineBuffer(drains),waterArrows:makeBuffer(waterArrows),
+  arrows:makeBuffer(arrows),paths:m.paths,height:h};
+}
+let az,el,zoom,drag=null;
+function reset(){
+ if(document.getElementById('mode').value==='single'){az=-.25;el=.22}
+ else{az=-1.08;el=.36}zoom=1;
+}
+reset();document.getElementById('reset').onclick=reset;
+document.getElementById('mode').onchange=reset;
+document.getElementById('zoomIn').onclick=()=>zoom=Math.min(8,zoom*1.25);
+document.getElementById('zoomOut').onclick=()=>zoom=Math.max(.4,zoom/1.25);
+function bindCanvasEvents(){
+canvas.addEventListener('pointerdown',e=>{
+ drag=[e.clientX,e.clientY];
+ try{if(canvas.setPointerCapture)canvas.setPointerCapture(e.pointerId)}catch(err){}
+});
+canvas.addEventListener('pointermove',e=>{
+ if(!drag)return;az-=(e.clientX-drag[0])*.008;el=Math.max(-1.45,Math.min(1.45,el+(e.clientY-drag[1])*.008));
+ drag=[e.clientX,e.clientY];
+});
+for(const name of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(name,()=>drag=null);
+canvas.addEventListener('wheel',e=>{e.preventDefault();zoom=Math.max(.4,Math.min(8,zoom*Math.exp(-e.deltaY*.001)));},{passive:false});
+canvas.addEventListener('keydown',e=>{
+ if(e.key==='ArrowLeft')az-=.12;else if(e.key==='ArrowRight')az+=.12;
+ else if(e.key==='ArrowUp')el=Math.min(1.45,el+.12);
+ else if(e.key==='ArrowDown')el=Math.max(-1.45,el-.12);
+ else if(e.key==='+'||e.key==='=')zoom=Math.min(8,zoom*1.15);
+ else if(e.key==='-')zoom=Math.max(.4,zoom/1.15);else return;e.preventDefault();
+});
+ canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();activateCompatibility()});
+}
+function updateRendererStatus(){
+ document.getElementById('rendererStatus').textContent=gl.software?'Compatibility rendering':'WebGL rendering';
+ document.getElementById('compat').disabled=!!gl.software;
+}
+function activateCompatibility(){
+ if(gl.software)return;
+ freshCanvas();gl=softwareRenderer(canvas);initProgram();
+ for(const name of Object.keys(cache))delete cache[name];
+ dropBuf=gl.createBuffer();bindCanvasEvents();updateRendererStatus();
+}
+document.getElementById('compat').onclick=activateCompatibility;
+bindCanvasEvents();updateRendererStatus();
+function draw(b,color,offset=[0,0,0],points=false){
+ gl.bindBuffer(gl.ARRAY_BUFFER,b.buf);
+ gl.enableVertexAttribArray(ap);gl.enableVertexAttribArray(an);
+ gl.vertexAttribPointer(ap,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(an,3,gl.FLOAT,false,24,12);
+ gl.uniform3fv(U.color,color);gl.uniform3fv(U.offset,offset);gl.uniform1f(U.roundPoint,points?1:0);
+ gl.drawArrays(points?gl.POINTS:b.mode,0,b.count);
+}
+let dropBuf=gl.createBuffer();
+function drawDrops(paths,h,time,count){
+ const a=[];
+ for(let k=0;k<count;k++)for(let j=0;j<paths.length;j++){
+  const p=paths[j], frac=(time*.00016*120/h+j*.137+k*.19)%1;
+  const q=pointAt(p,h*(1-frac));q[0]+=k*pitch;
+  a.push(...q,0,0,1);
+ }
+ gl.bindBuffer(gl.ARRAY_BUFFER,dropBuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.DYNAMIC_DRAW);
+ draw({buf:dropBuf,count:a.length/6,mode:gl.POINTS},[.0,.67,1],[0,0,0],true);
+}
+const callouts=document.getElementById('callouts');
+let labelKey='';
+function labelView(frontRight,up,front,center,scale,aspect,h,count,paths,detail){
+ if(canvas.clientWidth<=680)return;
+ const w=canvas.clientWidth,ht=canvas.clientHeight;
+ const key=[...frontRight,...up,...front,...center,scale,aspect,h,count,detail,w,ht].join(',');
+ if(key===labelKey)return;labelKey=key;
+ const project=p=>{const q=sub(p,center);return [w*(.5+dot(q,frontRight)*scale/aspect/2),
+  ht*(.5-dot(q,up)*scale/2)]};
+ const entries=[
+  ['Water distributor',[(count-1)*pitch,0,h+7],14,.13],
+  ['Water flows down',[(count===1?0:pitch),0,h*.55],14,.57],
+  ['Air rises',[(count===1?.5:1.5)*pitch,0,h*.70],w-160,.32],
+  ['Collection basin',[(count-1)*pitch/2,0,-9],w-160,.87]
+ ];
+ callouts.setAttribute('viewBox','0 0 '+w+' '+ht);
+ let markup='<defs><marker id="waterTip" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8 Z" fill="#007ebd"/></marker></defs>';
+ if(detail&&Math.abs(front[0])>.25){
+  // Screen-space direction annotations on the outer sheet.
+  for(const j of [1,3,5])for(const z of [h*.25,h*.55,h*.85]){
+   const positive=front[0]>0;
+   const path=paths[2*j+(positive?1:0)],off=positive?(count-1)*pitch:0;
+   const a=project(add(pointAt(path,z+3),[off,0,0]));
+   const b=project(add(pointAt(path,z-3),[off,0,0]));
+   markup+='<path d="M'+a[0]+' '+a[1]+' L'+b[0]+' '+b[1]+'" stroke="#007ebd" stroke-width="2.8" fill="none" marker-end="url(#waterTip)"/>';
+  }
+ }
+ callouts.innerHTML=markup+entries.map(([name,p,x,f])=>{
+  const [tx,ty]=project(p),y=ht*f,edge=x< w/2?x+146:x;
+  return '<line x1="'+edge+'" y1="'+(y+13)+'" x2="'+tx+'" y2="'+ty+'"/>'+
+   '<rect x="'+x+'" y="'+y+'" width="146" height="26" rx="6"/>'+
+   '<text x="'+(x+9)+'" y="'+(y+18)+'">'+name+'</text>';
+ }).join('');
+}
+let lastSoftwareFrame=-Infinity;
+function frame(time,force=false){
+ if(gl.software&&!force&&time-lastSoftwareFrame<90){requestAnimationFrame(frame);return}
+ if(gl.software)lastSoftwareFrame=time;
+ const dpr=Math.min(devicePixelRatio||1,2),w=Math.round(canvas.clientWidth*dpr),hpx=Math.round(canvas.clientHeight*dpr);
+ if(canvas.width!==w||canvas.height!==hpx){canvas.width=w;canvas.height=hpx}
+ gl.viewport(0,0,w,hpx);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+ gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
+ const m=build(document.getElementById('mode').value),h=m.height,aspect=w/hpx;
+ const front=[Math.cos(el)*Math.cos(az),Math.cos(el)*Math.sin(az),Math.sin(el)];
+ const right=unit(cross([0,0,1],front)),up=cross(front,right);
+ const center=[(m.count-1)*pitch/2,0,(h-5)/2];
+ let mx=0,my=0,mz=0;
+ for(const x of [-c.h/2-4,(m.count-1)*pitch+c.h/2+4])
+  for(const y of [-width/2-4,width/2+4])for(const z of [-14,h+9]){
+   const p=sub([x,y,z],center);
+   mx=Math.max(mx,Math.abs(dot(p,right)));my=Math.max(my,Math.abs(dot(p,up)));mz=Math.max(mz,Math.abs(dot(p,front)));
+  }
+ gl.uniform3fv(U.rightV,right);gl.uniform3fv(U.upV,up);gl.uniform3fv(U.frontV,front);gl.uniform3fv(U.center,center);
+ const scale=.87*zoom/Math.max(my,mx/aspect);
+ gl.uniform1f(U.aspect,aspect);gl.uniform1f(U.scale,scale);
+ gl.uniform1f(U.depth,.8/Math.max(mz,1));gl.uniform1f(U.pointSize,6*dpr);
+ labelView(right,up,front,center,scale,aspect,h,m.count,m.paths,
+  h<200&&document.getElementById('water').checked);
+ draw(m.fixture,[.24,.35,.42]);draw(m.pool,[.02,.54,.83]);
+ for(let k=0;k<m.count;k++)draw(m.sheet,[.48,.62,.69],[k*pitch,0,0]);
+ if(document.getElementById('water').checked){
+  for(let k=0;k<m.count;k++){
+   const off=[k*pitch,0,0];draw(m.wet,[.0,.61,.91],off);draw(m.tracks,[.0,.53,.85],off);
+  }
+  draw(m.feeds,[.0,.53,.85]);draw(m.drains,[.0,.53,.85]);draw(m.waterArrows,[.0,.74,1]);
+  if(document.getElementById('animate').checked)drawDrops(m.paths,h,time,m.count);
+ }
+ if(document.getElementById('air').checked)draw(m.arrows,[.96,.66,.08]);
+ if(gl.software)gl.present();
+ requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
